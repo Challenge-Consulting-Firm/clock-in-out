@@ -34,7 +34,7 @@ terraform apply -var 'channels_json=[{"role":"clock","team_id":"...","channel_id
 
 # シークレットを投入（state に平文で残さないため apply 後に）
 aws ssm put-parameter --name /clock-in-out/graph-credentials --type SecureString --overwrite \
-  --value '{"tenant_id":"...","client_id":"...","client_secret":"..."}'
+  --value '{"tenant_id":"...","client_id":"...","client_secret":"...","client_secret_expires":"YYYY-MM-DD"}'
 aws ssm put-parameter --name /clock-in-out/teams-webhook-url --type SecureString --overwrite \
   --value '<署名付き webhook URL>'
 aws ssm put-parameter --name /clock-in-out/typesafe-api-key --type SecureString --overwrite \
