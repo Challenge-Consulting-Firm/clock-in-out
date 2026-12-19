@@ -12,6 +12,9 @@ Markdown 整形の前提（report_usage.py の実測知見を踏襲）:
   ATTENDANCE_BUCKET     勤怠データ S3 バケット
   WEBHOOK_PARAM         Teams Workflows webhook URL を格納した SSM Parameter 名
   LEAVE_LOOKBACK_DAYS   事前申請（有給等）を拾うため、集計対象週より何日前まで正規化 JSONL を読むか（既定 21）
+  GRAPH_SECRET_PARAM    Graph 資格情報 JSON の SSM Parameter 名。client_secret_expires（YYYY-MM-DD）を
+                        読んで期限切れ前の警告をレポート冒頭に出す（未設定ならチェックしない）
+  SECRET_EXPIRY_WARN_DAYS  期限の何日前から警告するか（既定 30。週次なので約4回通知される）
 """
 
 from __future__ import annotations
@@ -41,6 +44,8 @@ WEBHOOK_PARAM = os.environ["WEBHOOK_PARAM"]
 # 有給は数週間前に申請されるため、対象週の JSONL だけでは拾えない。
 # レコードは ingest 実行日（≒投稿日）のファイルに保存され、target_date は申請対象日。
 LEAVE_LOOKBACK_DAYS = int(os.environ.get("LEAVE_LOOKBACK_DAYS", "21"))
+GRAPH_SECRET_PARAM = os.environ.get("GRAPH_SECRET_PARAM")
+SECRET_EXPIRY_WARN_DAYS = int(os.environ.get("SECRET_EXPIRY_WARN_DAYS", "30"))
 
 s3 = boto3.client("s3")
 ssm = boto3.client("ssm")
@@ -237,6 +242,45 @@ def _build_csv(by_emp: dict, date_strs: list[str]) -> str:
     return buf.getvalue()
 
 
+def _secret_expiry_notice(secret: dict, today: datetime) -> str | None:
+    """Entra クライアントシークレットの期限が近い/過ぎている/未登録なら警告文を返す。
+
+    Entra にはアプリ登録シークレットの期限切れ通知がないため、更新時に SSM へ
+    client_secret_expires（Entra の「証明書とシークレット」の有効期限）を併記してもらい、ここで判定する。
+    """
+    raw = secret.get("client_secret_expires")
+    if not raw:
+        return (
+            "⚠️ **Entra クライアントシークレットの有効期限が未登録です。** "
+            "SSM `graph-credentials` に `\"client_secret_expires\":\"YYYY-MM-DD\"` を追加してください。"
+        )
+    try:
+        expires = datetime.strptime(raw, "%Y-%m-%d").date()
+    except ValueError:
+        return f"⚠️ **Entra クライアントシークレットの有効期限の形式が不正です**（`{raw}`）。YYYY-MM-DD で登録してください。"
+    days_left = (expires - today.date()).days
+    if days_left < 0:
+        return f"🚨 **Entra クライアントシークレットが {expires} に期限切れです。** 至急更新してください（勤怠取り込みが停止しています）。"
+    if days_left <= SECRET_EXPIRY_WARN_DAYS:
+        return (
+            f"⚠️ **Entra クライアントシークレットの有効期限が近づいています**（{expires}、あと {days_left} 日）。"
+            "新しいシークレットを発行し、SSM の client_secret と client_secret_expires を更新してください。"
+        )
+    return None
+
+
+def _load_secret_expiry_notice(today: datetime) -> str | None:
+    """期限チェック自体の失敗で週次レポートを止めないよう、例外は警告文に変換する。"""
+    if not GRAPH_SECRET_PARAM:
+        return None
+    try:
+        val = ssm.get_parameter(Name=GRAPH_SECRET_PARAM, WithDecryption=True)["Parameter"]["Value"]
+        return _secret_expiry_notice(json.loads(val), today)
+    except Exception:  # noqa: BLE001
+        logger.exception("シークレット期限チェックに失敗")
+        return "⚠️ Entra クライアントシークレットの期限チェックに失敗しました（Lambda ログを確認してください）。"
+
+
 def lambda_handler(event, context):
     today = datetime.now(JST)
     start, end = _prev_week_range(today)
@@ -251,6 +295,9 @@ def lambda_handler(event, context):
     s3.put_object(Bucket=BUCKET, Key=csv_key, Body=csv_body.encode("utf-8-sig"))
 
     message = _build_markdown(period_label, by_emp, date_strs)
+    notice = _load_secret_expiry_notice(today)
+    if notice:
+        message = f"{notice}\n\n{message}"
     webhook_url = ssm.get_parameter(Name=WEBHOOK_PARAM, WithDecryption=True)["Parameter"]["Value"]
     post_teams(webhook_url, message)
 

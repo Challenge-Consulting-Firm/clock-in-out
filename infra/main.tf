@@ -42,7 +42,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "attendance" {
 # ---- SSM: シークレット枠（値は apply 後に put-parameter で投入）--------------
 resource "aws_ssm_parameter" "graph_secret" {
   name        = "/${var.name_prefix}/graph-credentials"
-  description = "Graph client credentials JSON: {tenant_id, client_id, client_secret}"
+  description = "Graph client credentials JSON: {tenant_id, client_id, client_secret, client_secret_expires}"
   type        = "SecureString"
   value       = "{}" # プレースホルダ。実値は CLI で上書き
   lifecycle {
@@ -196,8 +196,10 @@ resource "aws_lambda_function" "weekly" {
   environment {
     variables = {
       ATTENDANCE_BUCKET   = aws_s3_bucket.attendance.id
-      WEBHOOK_PARAM       = aws_ssm_parameter.teams_webhook.name
-      LEAVE_LOOKBACK_DAYS = tostring(var.leave_lookback_days)
+      WEBHOOK_PARAM           = aws_ssm_parameter.teams_webhook.name
+      LEAVE_LOOKBACK_DAYS     = tostring(var.leave_lookback_days)
+      GRAPH_SECRET_PARAM      = aws_ssm_parameter.graph_secret.name
+      SECRET_EXPIRY_WARN_DAYS = tostring(var.secret_expiry_warn_days)
     }
   }
 }

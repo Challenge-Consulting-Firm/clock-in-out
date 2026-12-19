@@ -33,6 +33,12 @@ variable "leave_lookback_days" {
   default     = 21
 }
 
+variable "secret_expiry_warn_days" {
+  description = "Entra クライアントシークレットの期限の何日前から週次レポートで警告するか"
+  type        = number
+  default     = 30
+}
+
 variable "daily_cron_jst" {
   description = "日次取り込みの起動時刻（EventBridge Scheduler の cron。JST）"
   type        = string
